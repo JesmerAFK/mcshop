@@ -1,3 +1,5 @@
+require('dotenv').config();
+const { createClient } = require('@supabase/supabase-js');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -11,6 +13,19 @@ if (!fs.existsSync(dataFile)) {
   fs.writeFileSync(dataFile, JSON.stringify({ items: null, comments: {} }, null, 2));
 }
 
+// Initialize Supabase Client
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseKey = process.env.SUPABASE_KEY;
+let supabase = null;
+
+if (supabaseUrl && supabaseKey) {
+  const cleanUrl = supabaseUrl.replace(/\/rest\/v1\/?$/, '');
+  supabase = createClient(cleanUrl, supabaseKey);
+  console.log("Supabase client successfully initialized with URL:", cleanUrl);
+} else {
+  console.warn("Supabase credentials missing! Running in local file data.json mode.");
+}
+
 // Middleware to parse large JSON payloads (useful for images)
 app.use(express.json({ limit: '50mb' }));
 
@@ -18,11 +33,49 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.static(__dirname));
 
 // GET endpoint to fetch all global data
-app.get('/api/data', (req, res) => {
+app.get('/api/data', async (req, res) => {
   try {
-    const data = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-    res.json(data);
+    // 1. Read default file data as fallback
+    let fileData = { items: null, comments: {}, pre_orders: [], discord: {} };
+    if (fs.existsSync(dataFile)) {
+      try {
+        fileData = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+      } catch (e) {
+        console.error("Failed to parse local data.json:", e);
+      }
+    }
+
+    if (!supabase) {
+      // Local fallback mode
+      return res.json(fileData);
+    }
+
+    // 2. Fetch from Supabase
+    const { data, error } = await supabase.from('store_data').select('*');
+    if (error) {
+      console.error("Failed to fetch from Supabase:", error);
+      // Fallback to local data.json on DB error
+      return res.json(fileData);
+    }
+
+    if (!data || data.length === 0) {
+      // 3. Seed Supabase with local data if DB is empty
+      console.log("Supabase store_data table is empty. Seeding database with default records...");
+      for (const [key, val] of Object.entries(fileData)) {
+        await supabase.from('store_data').upsert({ key, value: val });
+      }
+      return res.json(fileData);
+    }
+
+    // 4. Merge database values into default structures
+    const merged = { ...fileData };
+    data.forEach(row => {
+      merged[row.key] = row.value;
+    });
+
+    res.json(merged);
   } catch (err) {
+    console.error("GET /api/data error:", err);
     res.status(500).json({ error: 'Failed to read data' });
   }
 });
@@ -75,23 +128,40 @@ async function sendOrderToDiscord(webhookUrl, order) {
 // POST endpoint to update global data
 app.post('/api/data', async (req, res) => {
   try {
+    const payload = req.body;
+
+    // 1. Write to local file backup
     let oldData = { pre_orders: [], discord: {} };
     if (fs.existsSync(dataFile)) {
       try {
         oldData = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
       } catch (e) {}
     }
+    const mergedData = { ...oldData, ...payload };
+    try {
+      fs.writeFileSync(dataFile, JSON.stringify(mergedData, null, 2));
+    } catch (e) {
+      console.error("Failed to write data.json backup:", e);
+    }
 
-    const mergedData = {
-      ...oldData,
-      ...req.body
-    };
+    // 2. Write to Supabase
+    if (supabase) {
+      for (const [key, val] of Object.entries(payload)) {
+        if (['items', 'comments', 'pre_orders', 'discord'].includes(key)) {
+          const { error } = await supabase
+            .from('store_data')
+            .upsert({ key, value: val }, { onConflict: 'key' });
+          if (error) {
+            console.error(`Supabase upsert failed for ${key}:`, error);
+          }
+        }
+      }
+    }
 
-    fs.writeFileSync(dataFile, JSON.stringify(mergedData, null, 2));
     res.json({ success: true });
 
-    // Compare pre-orders in the background to detect new ones
-    const newPreOrders = req.body.pre_orders || [];
+    // 3. Compare pre-orders in the background to detect new ones
+    const newPreOrders = payload.pre_orders || [];
     const oldPreOrders = oldData.pre_orders || [];
     const brandNew = newPreOrders.filter(newO => !oldPreOrders.some(oldO => oldO.id === newO.id));
 
@@ -106,6 +176,7 @@ app.post('/api/data', async (req, res) => {
       }
     }
   } catch (err) {
+    console.error("POST /api/data error:", err);
     res.status(500).json({ error: 'Failed to save data' });
   }
 });
@@ -161,7 +232,7 @@ if (!fs.existsSync(uploadsDir)) {
 }
 
 // POST endpoint to handle base64 image uploads
-app.post('/api/upload', (req, res) => {
+app.post('/api/upload', async (req, res) => {
   try {
     const { image } = req.body;
     if (!image) {
@@ -179,15 +250,36 @@ app.post('/api/upload', (req, res) => {
     const buffer = Buffer.from(base64Data, 'base64');
 
     const fileName = `img_${Date.now()}_${Math.floor(Math.random() * 1000)}.${ext}`;
+
+    if (supabase) {
+      // 1. Upload to Supabase Storage Bucket
+      const { data, error } = await supabase.storage
+        .from('uploads')
+        .upload(fileName, buffer, {
+          contentType: matches[1],
+          upsert: true
+        });
+
+      if (error) {
+        console.error("Supabase Storage upload failed, falling back to disk:", error);
+      } else {
+        // Get the public URL of the uploaded image
+        const { data: urlData } = supabase.storage
+          .from('uploads')
+          .getPublicUrl(fileName);
+        
+        console.log("Supabase image uploaded successfully:", urlData.publicUrl);
+        return res.json({ url: urlData.publicUrl });
+      }
+    }
+
+    // 2. Fallback to Local Disk Storage
     const filePath = path.join(uploadsDir, fileName);
-
     fs.writeFileSync(filePath, buffer);
-
-    // Return the relative URL to the saved file
     res.json({ url: `/uploads/${fileName}` });
   } catch (err) {
     console.error('Image upload failed:', err);
-    res.status(500).json({ error: 'Failed to save image on server' });
+    res.status(500).json({ error: 'Failed to save image' });
   }
 });
 

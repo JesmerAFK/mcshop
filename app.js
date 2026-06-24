@@ -169,14 +169,31 @@ function loginLocalSession(localUser) {
 
 // --- BACKEND SYNC INTERCEPTOR ---
 const originalSetItem = localStorage.setItem.bind(localStorage);
+const originalGetItem = localStorage.getItem.bind(localStorage);
+window.pendingSync = window.pendingSync || {};
+
+// Virtualize localStorage.getItem to support in-memory values when quota is exceeded
+localStorage.getItem = function(key) {
+  if (key === 'mcshop_items' || key === 'mcshop_comments' || key === 'mcshop_pre_orders' || key === 'mcshop_discord') {
+    if (window.pendingSync[key] !== undefined) {
+      return window.pendingSync[key];
+    }
+  }
+  return originalGetItem(key);
+};
+
 localStorage.setItem = function(key, value) {
+  if (key === 'mcshop_items' || key === 'mcshop_comments' || key === 'mcshop_pre_orders' || key === 'mcshop_discord') {
+    window.pendingSync[key] = value;
+  }
   try {
     originalSetItem(key, value);
   } catch (e) {
     if (e.name === 'QuotaExceededError' || e.code === 22 || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') {
-      alert("Warning: Local Storage quota exceeded! The images you uploaded might be too large. Try uploading smaller images or contact admin.");
+      console.warn("localStorage quota exceeded for key: " + key + ". Using in-memory fallback.");
+    } else {
+      console.error("localStorage.setItem failed:", e);
     }
-    console.error("localStorage.setItem failed:", e);
   }
   if (key === 'mcshop_items' || key === 'mcshop_comments' || key === 'mcshop_pre_orders' || key === 'mcshop_discord') {
     clearTimeout(window.syncTimeout);
@@ -186,10 +203,10 @@ localStorage.setItem = function(key, value) {
       let commentsVal = {};
       let preOrdersVal = [];
       let discordVal = {};
-      try { itemsVal = JSON.parse(localStorage.getItem('mcshop_items') || 'null'); } catch(err) {}
-      try { commentsVal = JSON.parse(localStorage.getItem('mcshop_comments') || '{}'); } catch(err) {}
-      try { preOrdersVal = JSON.parse(localStorage.getItem('mcshop_pre_orders') || '[]'); } catch(err) {}
-      try { discordVal = JSON.parse(localStorage.getItem('mcshop_discord') || '{}'); } catch(err) {}
+      try { itemsVal = window.pendingSync['mcshop_items'] ? JSON.parse(window.pendingSync['mcshop_items']) : JSON.parse(localStorage.getItem('mcshop_items') || 'null'); } catch(err) {}
+      try { commentsVal = window.pendingSync['mcshop_comments'] ? JSON.parse(window.pendingSync['mcshop_comments']) : JSON.parse(localStorage.getItem('mcshop_comments') || '{}'); } catch(err) {}
+      try { preOrdersVal = window.pendingSync['mcshop_pre_orders'] ? JSON.parse(window.pendingSync['mcshop_pre_orders']) : JSON.parse(localStorage.getItem('mcshop_pre_orders') || '[]'); } catch(err) {}
+      try { discordVal = window.pendingSync['mcshop_discord'] ? JSON.parse(window.pendingSync['mcshop_discord']) : JSON.parse(localStorage.getItem('mcshop_discord') || '{}'); } catch(err) {}
 
       fetch('/api/data', {
         method: 'POST',
@@ -417,9 +434,10 @@ function saveItems() {
     localStorage.setItem('mcshop_items', JSON.stringify(ITEMS));
   } catch (e) {
     if (e.name === 'QuotaExceededError' || e.code === 22 || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') {
-      alert("Error: Local Storage quota exceeded! The images you uploaded might be too large. Try uploading smaller images or contact admin.");
+      console.warn("localStorage quota exceeded inside saveItems! In-memory status is updated, backend sync will continue.");
+    } else {
+      console.error('Failed to save items to localStorage:', e);
     }
-    console.error('Failed to save items to localStorage:', e);
   }
 }
 
@@ -2768,22 +2786,54 @@ document.addEventListener('DOMContentLoaded', async () => {
         const data = await res.json();
         let changed = false;
         
-        if (data.items && JSON.stringify(data.items) !== localStorage.getItem('mcshop_items')) {
-          originalSetItem('mcshop_items', JSON.stringify(data.items));
-          Object.assign(ITEMS, data.items);
-          changed = true;
+        if (data.items) {
+          const itemsStr = JSON.stringify(data.items);
+          if (itemsStr !== localStorage.getItem('mcshop_items')) {
+            window.pendingSync['mcshop_items'] = itemsStr;
+            try {
+              originalSetItem('mcshop_items', itemsStr);
+            } catch (err) {
+              console.warn("Failed to cache mcshop_items to localStorage:", err);
+            }
+            Object.assign(ITEMS, data.items);
+            changed = true;
+          }
         }
-        if (data.comments && JSON.stringify(data.comments) !== localStorage.getItem('mcshop_comments')) {
-          originalSetItem('mcshop_comments', JSON.stringify(data.comments));
-          changed = true;
+        if (data.comments) {
+          const commentsStr = JSON.stringify(data.comments);
+          if (commentsStr !== localStorage.getItem('mcshop_comments')) {
+            window.pendingSync['mcshop_comments'] = commentsStr;
+            try {
+              originalSetItem('mcshop_comments', commentsStr);
+            } catch (err) {
+              console.warn("Failed to cache mcshop_comments to localStorage:", err);
+            }
+            changed = true;
+          }
         }
-        if (data.pre_orders && JSON.stringify(data.pre_orders) !== localStorage.getItem('mcshop_pre_orders')) {
-          originalSetItem('mcshop_pre_orders', JSON.stringify(data.pre_orders));
-          changed = true;
+        if (data.pre_orders) {
+          const preOrdersStr = JSON.stringify(data.pre_orders);
+          if (preOrdersStr !== localStorage.getItem('mcshop_pre_orders')) {
+            window.pendingSync['mcshop_pre_orders'] = preOrdersStr;
+            try {
+              originalSetItem('mcshop_pre_orders', preOrdersStr);
+            } catch (err) {
+              console.warn("Failed to cache mcshop_pre_orders to localStorage:", err);
+            }
+            changed = true;
+          }
         }
-        if (data.discord && JSON.stringify(data.discord) !== localStorage.getItem('mcshop_discord')) {
-          originalSetItem('mcshop_discord', JSON.stringify(data.discord));
-          changed = true;
+        if (data.discord) {
+          const discordStr = JSON.stringify(data.discord);
+          if (discordStr !== localStorage.getItem('mcshop_discord')) {
+            window.pendingSync['mcshop_discord'] = discordStr;
+            try {
+              originalSetItem('mcshop_discord', discordStr);
+            } catch (err) {
+              console.warn("Failed to cache mcshop_discord to localStorage:", err);
+            }
+            changed = true;
+          }
         }
         return changed;
       }

@@ -2222,7 +2222,7 @@ function updateProfileUI() {
 
     const menuAdminPanel = $('#menuAdminPanel');
     if (menuAdminPanel) {
-      const isAdmin = (fbUser && fbUser.email === 'mayor8900@gmail.com') || (savedName && (savedName.toLowerCase() === 'jmafkbedrock' || savedName.toLowerCase() === 'jmmayor414'));
+      const isAdmin = (fbUser && fbUser.email === 'mayor8900@gmail.com') || (savedName && (savedName.toLowerCase().replace(/\s+/g, '') === 'jmafkbedrock' || savedName.toLowerCase() === 'jmmayor414'));
       menuAdminPanel.style.display = isAdmin ? 'block' : 'none';
     }
 
@@ -6181,5 +6181,5 @@ function isCurrentUserAdmin() {
   const fbUser = isFirebaseAvailable ? firebase.auth().currentUser : null;
   const savedName = localStorage.getItem('mcshop_username');
   return (fbUser && fbUser.email === 'mayor8900@gmail.com') || 
-         (savedName && (savedName.toLowerCase() === 'jmafkbedrock' || savedName.toLowerCase() === 'jmmayor414'));
+         (savedName && (savedName.toLowerCase().replace(/\s+/g, '') === 'jmafkbedrock' || savedName.toLowerCase() === 'jmmayor414'));
 }

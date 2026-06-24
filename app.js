@@ -182,9 +182,12 @@ localStorage.getItem = function(key) {
   return originalGetItem(key);
 };
 
+window.dirtySyncKeys = window.dirtySyncKeys || new Set();
+
 localStorage.setItem = function(key, value) {
   if (key === 'mcshop_items' || key === 'mcshop_comments' || key === 'mcshop_pre_orders' || key === 'mcshop_discord') {
     window.pendingSync[key] = value;
+    window.dirtySyncKeys.add(key);
   }
   try {
     originalSetItem(key, value);
@@ -199,24 +202,27 @@ localStorage.setItem = function(key, value) {
     clearTimeout(window.syncTimeout);
     window.isSyncing = true;
     window.syncTimeout = setTimeout(() => {
-      let itemsVal = null;
-      let commentsVal = {};
-      let preOrdersVal = [];
-      let discordVal = {};
-      try { itemsVal = window.pendingSync['mcshop_items'] ? JSON.parse(window.pendingSync['mcshop_items']) : JSON.parse(localStorage.getItem('mcshop_items') || 'null'); } catch(err) {}
-      try { commentsVal = window.pendingSync['mcshop_comments'] ? JSON.parse(window.pendingSync['mcshop_comments']) : JSON.parse(localStorage.getItem('mcshop_comments') || '{}'); } catch(err) {}
-      try { preOrdersVal = window.pendingSync['mcshop_pre_orders'] ? JSON.parse(window.pendingSync['mcshop_pre_orders']) : JSON.parse(localStorage.getItem('mcshop_pre_orders') || '[]'); } catch(err) {}
-      try { discordVal = window.pendingSync['mcshop_discord'] ? JSON.parse(window.pendingSync['mcshop_discord']) : JSON.parse(localStorage.getItem('mcshop_discord') || '{}'); } catch(err) {}
+      const payload = {};
+      
+      if (window.dirtySyncKeys.has('mcshop_items')) {
+        try { payload.items = window.pendingSync['mcshop_items'] ? JSON.parse(window.pendingSync['mcshop_items']) : JSON.parse(localStorage.getItem('mcshop_items') || 'null'); } catch(err) {}
+      }
+      if (window.dirtySyncKeys.has('mcshop_comments')) {
+        try { payload.comments = window.pendingSync['mcshop_comments'] ? JSON.parse(window.pendingSync['mcshop_comments']) : JSON.parse(localStorage.getItem('mcshop_comments') || '{}'); } catch(err) {}
+      }
+      if (window.dirtySyncKeys.has('mcshop_pre_orders')) {
+        try { payload.pre_orders = window.pendingSync['mcshop_pre_orders'] ? JSON.parse(window.pendingSync['mcshop_pre_orders']) : JSON.parse(localStorage.getItem('mcshop_pre_orders') || '[]'); } catch(err) {}
+      }
+      if (window.dirtySyncKeys.has('mcshop_discord')) {
+        try { payload.discord = window.pendingSync['mcshop_discord'] ? JSON.parse(window.pendingSync['mcshop_discord']) : JSON.parse(localStorage.getItem('mcshop_discord') || '{}'); } catch(err) {}
+      }
+
+      window.dirtySyncKeys.clear();
 
       fetch('/api/data', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          items: itemsVal,
-          comments: commentsVal,
-          pre_orders: preOrdersVal,
-          discord: discordVal
-        })
+        body: JSON.stringify(payload)
       })
       .then(() => {
         window.isSyncing = false;
@@ -3777,13 +3783,11 @@ async function submitPreOrder(newOrder) {
     currentOrders.push(newOrder);
     localStorage.setItem('mcshop_pre_orders', JSON.stringify(currentOrders));
     
-    // Explicit sync update to server
+    // Explicit sync update to server - only send pre_orders to avoid uploading 5MB items array
     const response = await fetch('/api/data', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        items: JSON.parse(localStorage.getItem('mcshop_items') || 'null'),
-        comments: JSON.parse(localStorage.getItem('mcshop_comments') || '{}'),
         pre_orders: currentOrders
       })
     });
@@ -4231,8 +4235,6 @@ function initAdminOrders() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            items: JSON.parse(localStorage.getItem('mcshop_items') || 'null'),
-            comments: JSON.parse(localStorage.getItem('mcshop_comments') || '{}'),
             pre_orders: []
           })
         }).then(r => r.ok).catch(() => false);
@@ -4491,8 +4493,6 @@ function showScanResult(orderId) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            items: JSON.parse(localStorage.getItem('mcshop_items') || 'null'),
-            comments: JSON.parse(localStorage.getItem('mcshop_comments') || '{}'),
             pre_orders: orders
           })
         });
@@ -4607,8 +4607,6 @@ function renderAdminOrders() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            items: JSON.parse(localStorage.getItem('mcshop_items') || 'null'),
-            comments: JSON.parse(localStorage.getItem('mcshop_comments') || '{}'),
             pre_orders: orders
           })
         });
@@ -4645,8 +4643,6 @@ function renderAdminOrders() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            items: JSON.parse(localStorage.getItem('mcshop_items') || 'null'),
-            comments: JSON.parse(localStorage.getItem('mcshop_comments') || '{}'),
             pre_orders: updated
           })
         });

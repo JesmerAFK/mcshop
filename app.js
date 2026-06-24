@@ -2171,6 +2171,12 @@ function updateProfileUI() {
   if (createPostPanel) {
     createPostPanel.style.display = isCurrentUserAdmin() ? 'flex' : 'none';
   }
+
+  const tabAdmin = $('#tabAdmin');
+  if (tabAdmin) {
+    const isAdmin = isCurrentUserAdmin();
+    tabAdmin.style.setProperty('display', isAdmin ? 'flex' : 'none', 'important');
+  }
   
   const savedName = localStorage.getItem('mcshop_username');
   const isGuest = !localStorage.getItem('mcshop_current_user');
